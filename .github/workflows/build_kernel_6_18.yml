@@ -1,0 +1,162 @@
+name: Build Linux 6.18 Kernel for gauguin (HyperOS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - gauguin
+      - hyperos-6.18
+
+concurrency:
+  group: build-6-18-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: 1. Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 2. Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache cpio curl \
+            device-tree-compiler dwarves flex git libelf-dev libssl-dev lld llvm \
+            python3 rsync unzip wget xz-utils zip zstd pahole
+
+      - name: 3. Restore AOSP Clang (r547379) cache
+        id: cache-clang
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/clang
+          key: aosp-clang-r547379-v1
+
+      - name: 3.1. Download AOSP Clang (r547379)
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/clang"
+          curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android16-release/clang-r547379.tar.gz" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C "$GITHUB_WORKSPACE/clang"
+          rm -f clang.tar.gz
+
+      - name: 3.2. Save AOSP Clang (r547379) cache immediately
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/clang
+          key: aosp-clang-r547379-v1
+
+      - name: 3.3. Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: gauguin-6.18-ccache-${{ github.sha }}
+          restore-keys: |
+            gauguin-6.18-ccache-
+
+      - name: 3.4. Verify Clang version
+        run: |
+          "$GITHUB_WORKSPACE/clang/bin/clang" --version
+
+      - name: 4. Configure gauguin 6.18 defconfig
+        run: |
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          mkdir -p out
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+          ./scripts/kconfig/merge_config.sh -m -O out out/.config \
+            arch/arm64/configs/vendor/gauguin.config >/dev/null
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          grep -E "^CONFIG_LOCALVERSION=" out/.config || true
+
+      - name: 5. Compile Image, Image.gz and gauguin.dtb
+        run: |
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_HOST=localhost
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_COMPILERCHECK="string:aosp-clang-r547379"
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          export CCACHE_NOHASHDIR=true
+          export CCACHE_SLOPPINESS="time_macros,file_macro"
+          ccache -M 6G
+          ccache -z
+          make -j"$(nproc)" O=out ARCH=arm64 CC="ccache clang" LLVM=1 LLVM_IAS=1 \
+            Image Image.gz vendor/qcom/gauguin.dtb
+          ccache -s
+          ls -lh out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz \
+            out/arch/arm64/boot/dts/vendor/qcom/gauguin.dtb
+
+      - name: 5.5. Save ccache (even on compile failure)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: gauguin-6.18-ccache-${{ github.sha }}-${{ github.run_id }}
+
+      - name: 6. Package AnyKernel3 zip
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
+          cp out/arch/arm64/boot/dts/vendor/qcom/gauguin.dtb AnyKernel3/dtb
+          rm -rf AnyKernel3/ramdisk/* AnyKernel3/patch/*
+          cat > AnyKernel3/anykernel.sh <<'AKSH'
+          ### AnyKernel3 Ramdisk-Free Kernel/DTB Swap (gauguin Linux 6.18)
+          properties() { '
+          kernel.string=gauguin-6.18 by RustleMaples
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=gauguin
+          device.name2=gauguinpro
+          device.name3=gauguininpro
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          BLOCK=auto;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          AKSH
+          chmod 0755 AnyKernel3/anykernel.sh
+          cd AnyKernel3
+          rm -rf .git README.md
+          zip -r1 "$GITHUB_WORKSPACE/gauguin-6.18.zip" ./*
+
+      - name: 7. Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gauguin-6.18
+          path: |
+            ${{ github.workspace }}/gauguin-6.18.zip
+            ${{ github.workspace }}/out/arch/arm64/boot/Image.gz
+            ${{ github.workspace }}/out/arch/arm64/boot/dts/vendor/qcom/gauguin.dtb
+
+      - name: 8. Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v6.18-${{ github.run_number }}-${GITHUB_SHA::7}"
+          gh release create "$TAG" \
+            "$GITHUB_WORKSPACE/gauguin-6.18.zip" \
+            "$GITHUB_WORKSPACE/out/arch/arm64/boot/dts/vendor/qcom/gauguin.dtb" \
+            --title "gauguin Linux 6.18 ($TAG)" \
+            --notes "Linux 6.18.70 bringup for gauguin/gauguinpro (base: Penguin766/android_kernel_xiaomi_gauguin-6.18). Backup boot & dtbo before flashing!"
