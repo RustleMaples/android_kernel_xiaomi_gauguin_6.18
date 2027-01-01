@@ -775,7 +775,7 @@ static int _sde_kms_release_shared_buffer(unsigned long mem_addr,
 	pfn_end = (mem_addr + splash_buffer_size) >> PAGE_SHIFT;
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 19, 0))
-	memblock_free((unsigned int*)mem_addr, splash_buffer_size);
+	memblock_free(__va(mem_addr), splash_buffer_size);
 #else
 	ret = memblock_free(mem_addr, splash_buffer_size);
 	if (ret) {

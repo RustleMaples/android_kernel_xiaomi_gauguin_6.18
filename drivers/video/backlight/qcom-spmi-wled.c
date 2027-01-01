@@ -1344,6 +1344,21 @@ static int wled5_setup(struct wled *wled)
 		return rc;
 	}
 
+	/*
+	 * If the bootloader left WLED enabled for continuous splash, restore a
+	 * valid brightness to the newly selected modulator (MOD_A/12B/CABC)
+	 * so the backlight does not drop to zero during early boot.
+	 */
+	rc = regmap_read(wled->regmap,
+			wled->ctrl_addr + WLED_CTRL_MOD_ENABLE, &val);
+	if (!rc && (val & WLED_CTRL_MOD_EN_MASK)) {
+		rc = wled5_set_brightness(wled, wled->brightness);
+		if (rc < 0)
+			pr_warn("Failed to restore splash brightness rc:%d\n", rc);
+		else
+			wled->prev_state = true;
+	}
+
 	rc = wled_auto_calibrate_at_init(wled);
 	if (rc < 0)
 		return rc;
