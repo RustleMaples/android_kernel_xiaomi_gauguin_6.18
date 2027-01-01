@@ -63,6 +63,10 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/clang/bin/clang" --version
 
+      - name: 3.5. Setup official KernelSU (v3.3.2)
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s v3.3.2
+
       - name: 4. Configure gauguin 6.18 defconfig
         run: |
           export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
@@ -72,9 +76,10 @@ jobs:
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
           ./scripts/kconfig/merge_config.sh -m -O out out/.config \
             arch/arm64/configs/vendor/gauguin.config >/dev/null
-          ./scripts/config --file out/.config -d DEBUG_INFO_BTF -d DEBUG_INFO_BTF_MODULES -d DEBUG_INFO_DWARF4 -d DEBUG_INFO_DWARF5 -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -e DEBUG_INFO_NONE
+          ./scripts/config --file out/.config -d DEBUG_INFO_BTF -d DEBUG_INFO_BTF_MODULES -d DEBUG_INFO_DWARF4 -d DEBUG_INFO_DWARF5 -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -e DEBUG_INFO_NONE -e KPROBES -e KSU -d KSU_DEBUG
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
-          grep -E "^CONFIG_LOCALVERSION=" out/.config || true
+          grep -E "^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KPROBES)=" out/.config || true
+          grep -qx "CONFIG_KSU=y" out/.config
 
       - name: 5. Compile Image, Image.gz and gauguin.dtb
         run: |
