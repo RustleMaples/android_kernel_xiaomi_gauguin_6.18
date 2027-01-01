@@ -66,6 +66,8 @@ jobs:
       - name: 3.5. Setup official KernelSU (v3.3.2)
         run: |
           curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s v3.3.2
+          # Linux 6.18 out-of-tree O=out passes $(src) as ../drivers/kernelsu, breaking $(srctree)/$(src).
+          sed -i "1i KSU_KERNEL_DIR := $GITHUB_WORKSPACE/KernelSU/kernel" "$GITHUB_WORKSPACE/KernelSU/kernel/Kbuild"
 
       - name: 4. Configure gauguin 6.18 defconfig
         run: |
